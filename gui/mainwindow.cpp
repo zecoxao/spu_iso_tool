@@ -87,8 +87,19 @@ LoaderPanel::LoaderPanel(const QString &title, QWidget *parent)
 
     // Key
     m_key = new QLineEdit(m_box);
-    m_key->setPlaceholderText("32 hex digits (16-byte AES-128 key)");
+    m_key->setPlaceholderText("32 hex digits (16-byte AES-128 key) — or use channel 66 below");
     form->addRow("Master key", m_key);
+
+    // Channel-66 per-console secret (optional alternative to the master key).
+    // When both are set, the working key is derived from the image's own
+    // wrapped key via the SPU boot-ROM ladder; an explicit master key wins.
+    m_chkey = new QLineEdit(m_box);
+    m_chkey->setPlaceholderText("32 hex digits — channel 66 KEY (K_hi)");
+    form->addRow("CH66 key", m_chkey);
+
+    m_chiv = new QLineEdit(m_box);
+    m_chiv->setPlaceholderText("32 hex digits — channel 66 IV (K_lo)");
+    form->addRow("CH66 iv", m_chiv);
 
     // Encrypt-only fields
     m_iv = new QLineEdit(m_box);
@@ -158,10 +169,38 @@ bool LoaderPanel::run(bool encrypt, QString &log)
     }
 
     QString err;
-    QByteArray key;
-    if (!parseHex(m_key->text(), 16, key, err)) {
-        log += tag + "ERROR: master key " + err + ".\n";
+
+    // Channel-66 secret (optional). Both halves must be supplied together; an
+    // explicit master key, if present, takes precedence and bypasses the ladder.
+    const bool haveMasterKey = !m_key->text().trimmed().isEmpty();
+    const bool haveChkey = !m_chkey->text().trimmed().isEmpty();
+    const bool haveChiv  = !m_chiv->text().trimmed().isEmpty();
+    if (haveChkey != haveChiv) {
+        log += tag + "ERROR: CH66 key and CH66 iv must be given together.\n";
         return false;
+    }
+    const bool useCh66 = !haveMasterKey && haveChkey && haveChiv;
+
+    QByteArray chkey, chiv;
+    if (useCh66) {
+        if (!parseHex(m_chkey->text(), 16, chkey, err)) {
+            log += tag + "ERROR: CH66 key " + err + ".\n";
+            return false;
+        }
+        if (!parseHex(m_chiv->text(), 16, chiv, err)) {
+            log += tag + "ERROR: CH66 iv " + err + ".\n";
+            return false;
+        }
+    }
+
+    QByteArray key;
+    if (!useCh66) {
+        if (!parseHex(m_key->text(), 16, key, err)) {
+            log += tag + "ERROR: master key " + err + " (or fill both CH66 fields).\n";
+            return false;
+        }
+    } else {
+        key.resize(16); // filled by the ch66 ladder once the ekey is known
     }
 
     QByteArray iv, nonce, ekey;
@@ -187,6 +226,30 @@ bool LoaderPanel::run(bool encrypt, QString &log)
     }
     QByteArray input = inFile.readAll();
     inFile.close();
+
+    // Channel-66: derive the working key from the per-console secret and the
+    // image's wrapped key (the ekey field on encrypt, header[0x20] on decrypt).
+    if (useCh66) {
+        const unsigned char *ekeySrc;
+        if (encrypt) {
+            ekeySrc = reinterpret_cast<const unsigned char *>(ekey.constData());
+        } else {
+            if (input.size() < 64) {
+                log += tag + "ERROR: input too small to contain a valid 64-byte header.\n";
+                return false;
+            }
+            ekeySrc = reinterpret_cast<const unsigned char *>(input.constData()) + 0x20;
+        }
+        if (spu_derive_ch66_key(
+                reinterpret_cast<const unsigned char *>(chkey.constData()),
+                reinterpret_cast<const unsigned char *>(chiv.constData()),
+                ekeySrc,
+                reinterpret_cast<unsigned char *>(key.data())) != 0) {
+            log += tag + "ERROR: channel-66 key derivation failed.\n";
+            return false;
+        }
+        log += tag + "CH66: derived working key " + QString::fromLatin1(key.toHex()) + "\n";
+    }
 
     unsigned char *out = nullptr;
     size_t outLen = 0;
@@ -257,7 +320,11 @@ bool LoaderPanel::run(bool encrypt, QString &log)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+#ifdef SPU_ISO_TOOL_VERSION
+    setWindowTitle("spu_iso_tool " SPU_ISO_TOOL_VERSION " — lv0ldr / metldr");
+#else
     setWindowTitle("spu_iso_tool — lv0ldr / metldr");
+#endif
 
     auto *central = new QWidget(this);
     auto *root = new QVBoxLayout(central);

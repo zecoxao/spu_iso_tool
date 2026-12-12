@@ -75,6 +75,25 @@ int spu_decrypt_buffer(const unsigned char key[16],
                        unsigned char **out,
                        size_t *out_len);
 
+/*
+ * Channel-66 key ladder (PS3 SPU boot ROM).
+ *
+ * On a given console every metldr / lv0ldr style image is unwrapped with the
+ * same per-console secret read from SPU channel 66: a 16-byte KEY (K_hi) and a
+ * 16-byte IV (K_lo). The per-image working key used by the CCM engine above is
+ * derived from the image's own header field at 0x20 (the scramble / wrapped key):
+ *
+ *     working_key = AES_ENC(chkey, ekey XOR chiv)
+ *
+ * Writes the 16-byte working key to out_key. Returns 0 on success or the
+ * underlying AES error code. This only derives the key; the container crypto is
+ * unchanged and still handled by spu_{encrypt,decrypt}_buffer with that key.
+ */
+int spu_derive_ch66_key(const unsigned char chkey[16],
+                        const unsigned char chiv[16],
+                        const unsigned char ekey[16],
+                        unsigned char out_key[16]);
+
 #ifdef __cplusplus
 }
 #endif

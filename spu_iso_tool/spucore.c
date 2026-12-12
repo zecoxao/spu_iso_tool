@@ -150,6 +150,29 @@ int custom_ccm_decrypt(const unsigned char *key,
     return 0; /* MAC PASS */
 }
 
+/*
+ * Derive a per-image working key from the per-console channel-66 secret:
+ *     working_key = AES_ENC(chkey, ekey XOR chiv)
+ * The container crypto itself is untouched; the result is fed to the existing
+ * CCM engine exactly like a key supplied directly via --key.
+ */
+int spu_derive_ch66_key(const unsigned char chkey[16],
+                        const unsigned char chiv[16],
+                        const unsigned char ekey[16],
+                        unsigned char out_key[16])
+{
+    aes_context ctx;
+    unsigned char tmp[16];
+
+    xor_block16(tmp, ekey, chiv);
+
+    int ret = aes_setkey_enc(&ctx, chkey, 128);
+    if (ret != 0) return ret;
+
+    aes_crypt_ecb(&ctx, AES_ENCRYPT, tmp, out_key);
+    return 0;
+}
+
 int spu_encrypt_buffer(const unsigned char key[16],
                        const unsigned char iv[12],
                        const unsigned char nonce[12],

@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "Error: Mode missing!\n");
         fprintf(stderr, "  Encrypt: %s enc --key <hex> --iv <hex> --nonce <hex> --ekey <hex> <infile> <outfile>\n", argv[0]);
         fprintf(stderr, "  Decrypt: %s dec --key <hex> <infile> <outfile>\n", argv[0]);
+        fprintf(stderr, "  Decrypt (channel 66): %s dec --chkey <hex> --chiv <hex> <infile> <outfile>\n", argv[0]);
         return 1;
     }
 
@@ -75,8 +76,11 @@ int main(int argc, char** argv) {
     unsigned char iv[12] = { 0 };
     unsigned char console_nonce[12] = { 0 };
     unsigned char ekey[16] = { 0 };
+    unsigned char chkey[16] = { 0 };   /* channel 66 KEY (K_hi) */
+    unsigned char chiv[16] = { 0 };    /* channel 66 IV  (K_lo) */
 
     int has_key = 0, has_iv = 0, has_nonce = 0, has_ekey = 0;
+    int has_chkey = 0, has_chiv = 0;
     char* infile_path = NULL;
     char* outfile_path = NULL;
 
@@ -98,6 +102,14 @@ int main(int argc, char** argv) {
             if (hex_to_bytes(argv[arg_idx + 1], ekey, 16) == 16) has_ekey = 1;
             arg_idx += 2;
         }
+        else if (strcmp(argv[arg_idx], "--chkey") == 0 && arg_idx + 1 < argc) {
+            if (hex_to_bytes(argv[arg_idx + 1], chkey, 16) == 16) has_chkey = 1;
+            arg_idx += 2;
+        }
+        else if (strcmp(argv[arg_idx], "--chiv") == 0 && arg_idx + 1 < argc) {
+            if (hex_to_bytes(argv[arg_idx + 1], chiv, 16) == 16) has_chiv = 1;
+            arg_idx += 2;
+        }
         else {
             if (!infile_path) infile_path = argv[arg_idx];
             else if (!outfile_path) outfile_path = argv[arg_idx];
@@ -105,8 +117,20 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!has_key) {
-        fprintf(stderr, "Error: Master key (--key) is required and must be 16 bytes.\n");
+    /*
+     * Channel-66 mode: the working key is derived from the per-console secret
+     * (--chkey / --chiv) and the image's own wrapped key, instead of being
+     * supplied directly via --key. Both halves must be present together. An
+     * explicit --key, when given, takes precedence and bypasses the ladder.
+     */
+    int use_ch66 = (!has_key && has_chkey && has_chiv);
+
+    if (has_chkey != has_chiv) {
+        fprintf(stderr, "Error: --chkey and --chiv must be given together (16 bytes each).\n");
+        return 1;
+    }
+    if (!has_key && !use_ch66) {
+        fprintf(stderr, "Error: provide --key (16 bytes), or both --chkey and --chiv (16 bytes each) for channel-66 derivation.\n");
         return 1;
     }
     if (!infile_path || !outfile_path) {
@@ -128,10 +152,22 @@ int main(int argc, char** argv) {
             return 1;
         }
 
+        /* Channel-66: derive the working key from the ekey being stored. */
+        if (use_ch66 && spu_derive_ch66_key(chkey, chiv, ekey, key) != 0) {
+            fprintf(stderr, "Error: channel-66 key derivation failed.\n");
+            free(indata);
+            return 1;
+        }
+
         unsigned char* container = NULL;
         size_t container_len = 0;
 
         printf("--- Executing Custom CCM Encryption ---\n");
+        if (use_ch66) {
+            print_hex("CH66 KEY(Khi)", chkey, 16);
+            print_hex("CH66 IV (Klo)", chiv, 16);
+            printf("Working key derived via channel-66 ladder.\n");
+        }
         print_hex("Master Key   ", key, 16);
         print_hex("CTR IV       ", iv, 12);
         print_hex("Console Nonce", console_nonce, 12);
@@ -158,8 +194,31 @@ int main(int argc, char** argv) {
     }
     else { /* dec */
         unsigned char* header = indata;
+
+        /*
+         * Channel-66: derive the working key from this image's own wrapped key
+         * (header field at 0x20), so only the per-console secret is needed.
+         */
+        if (use_ch66) {
+            if (inlen < 64) {
+                fprintf(stderr, "Error: File too small to contain a valid header.\n");
+                free(indata);
+                return 1;
+            }
+            if (spu_derive_ch66_key(chkey, chiv, &header[0x20], key) != 0) {
+                fprintf(stderr, "Error: channel-66 key derivation failed.\n");
+                free(indata);
+                return 1;
+            }
+        }
+
         if (inlen >= 64) {
             printf("--- Executing Custom CCM Decryption ---\n");
+            if (use_ch66) {
+                print_hex("CH66 KEY(Khi)", chkey, 16);
+                print_hex("CH66 IV (Klo)", chiv, 16);
+                print_hex("Derived Key  ", key, 16);
+            }
             print_hex("Master Key   ", key, 16);
             print_hex("Extracted IV ", &header[0x04], 12);
             print_hex("Extracted Nonce", &header[0x14], 12);

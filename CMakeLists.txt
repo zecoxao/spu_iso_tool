@@ -5,7 +5,10 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "x86_64;arm64" CACHE STRING "macOS build architectures" FORCE)
 endif()
 
-project(spu_iso_tool C CXX)
+project(spu_iso_tool VERSION 2.0.0 LANGUAGES C CXX)
+
+# Make the project version available to the sources.
+add_compile_definitions(SPU_ISO_TOOL_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)

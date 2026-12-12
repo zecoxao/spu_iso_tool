@@ -40,6 +40,8 @@ private:
     QLineEdit *m_inFile = nullptr;
     QLineEdit *m_outFile = nullptr;
     QLineEdit *m_key = nullptr;
+    QLineEdit *m_chkey = nullptr;
+    QLineEdit *m_chiv = nullptr;
     QLineEdit *m_iv = nullptr;
     QLineEdit *m_nonce = nullptr;
     QLineEdit *m_ekey = nullptr;
